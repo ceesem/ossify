@@ -1,8 +1,7 @@
 import logging
-import os
-import sys
 from contextlib import contextmanager
-from typing import Callable, Optional, Union
+from contextvars import ContextVar
+from typing import Callable, Iterator, Optional, Union
 
 import fastremap
 import numpy as np
@@ -239,31 +238,84 @@ def get_l2id_column(pt_column: str) -> str:
     return pt_column.replace("_root_id", "_l2_id")
 
 
+# Logger names whose records suppress_output is dropping in the current thread
+# (or task). "" stands for every logger. Kept per context, so a thread inside
+# suppress_output never silences another.
+_suppressed_loggers: ContextVar[frozenset] = ContextVar(
+    "ossify_suppressed_loggers", default=frozenset()
+)
+
+
+class _SuppressFilter(logging.Filter):
+    """Drop records from loggers that suppress_output silences in this context.
+
+    Installed on handlers and left there: it passes everything when the
+    current context suppresses nothing.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        names = _suppressed_loggers.get()
+        if not names:
+            return True
+        return not any(
+            name == "" or record.name == name or record.name.startswith(name + ".")
+            for name in names
+        )
+
+
+_suppress_filter = _SuppressFilter()
+
+
+def _install_suppress_filter() -> None:
+    """Attach the filter to every handler a record could reach.
+
+    Filtering at the handlers rather than the loggers catches records from
+    child loggers too, including ones created later: a logger's own filters
+    see only what is logged on it, but every handler a record propagates to
+    runs its filters. Called on each use, to pick up handlers added since.
+    """
+    loggers = [logging.getLogger()] + [
+        logger
+        for logger in list(logging.Logger.manager.loggerDict.values())
+        if isinstance(logger, logging.Logger)
+    ]
+    handlers = {id(h): h for logger in loggers for h in logger.handlers}
+    if logging.lastResort is not None:
+        handlers[id(logging.lastResort)] = logging.lastResort
+    for handler in handlers.values():
+        handler.addFilter(_suppress_filter)  # no-op if already there
+
+
 @contextmanager
-def suppress_output(package: Optional[str] = None):
-    """Context manager to suppress stdout and stderr output.
+def suppress_output(package: Optional[str] = None) -> Iterator[None]:
+    """Silence log records from the current thread while the block runs.
+
+    Used around CAVEclient calls, which report through ``logging``. Only
+    records logged by the thread inside the block are dropped: other threads,
+    and output that does not go through ``logging``, are untouched, and no
+    stream or logger level is changed.
 
     Parameters
     ----------
     package : Optional[str]
-        Logger name to suppress. If None, suppress root logger output which handles
-        all loggers without their own handler.
-    """
-    # Save original stdout and stderr
-    original_stdout = sys.stdout
-    original_stderr = sys.stderr
-    logger = logging.getLogger(package)
-    old_level = logger.level
-    logger.setLevel(logging.CRITICAL)
+        Name of the logger to silence, along with its descendants. If None,
+        every logger is silenced.
 
+    Notes
+    -----
+    Records logged by threads that the block's code starts itself are not
+    silenced, since they do not share its context, and nor are records sent
+    to a handler first added inside the block.
+
+    Examples
+    --------
+    >>> with suppress_output("caveclient"):
+    ...     df = client.materialize.live_live_query(...)
+    """
+    name = package or ""
+    _install_suppress_filter()
+    token = _suppressed_loggers.set(_suppressed_loggers.get() | {name})
     try:
-        # Redirect to devnull or StringIO
-        with open(os.devnull, "w") as devnull:
-            sys.stdout = devnull
-            sys.stderr = devnull
-            yield
+        yield
     finally:
-        # Restore original stdout and stderr
-        logger.setLevel(old_level)
-        sys.stdout = original_stdout
-        sys.stderr = original_stderr
+        _suppressed_loggers.reset(token)
