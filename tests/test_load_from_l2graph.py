@@ -327,6 +327,57 @@ class TestLoaderOptions:
         fine = load_cell_from_l2graph(root_id, client, invalidation=7500)
         assert coarse.skeleton.n_vertices < fine.skeleton.n_vertices
 
+    def test_pcg_skel_method_works_with_default_soma_detection(
+        self, root_id, l2_table, l2_graph, nucleus
+    ):
+        # The docstring's example: soma detection is not available with
+        # pcg_skel, so asking for the method turns it off.
+        client = make_client(l2_table, l2_graph, nucleus)
+        cell = load_cell_from_l2graph(
+            root_id, client, skeleton_kwargs={"method": "pcg_skel"}
+        )
+        assert cell.meta["soma_source"] == "nucleus"
+
+    def test_soma_ball_in_skeleton_kwargs_works_with_default_soma_detection(
+        self, root_id, l2_table, l2_graph, nucleus
+    ):
+        client = make_client(l2_table, l2_graph, nucleus)
+        cell = load_cell_from_l2graph(
+            root_id, client, skeleton_kwargs={"soma_radius": 7500}
+        )
+        assert np.allclose(cell.skeleton.root_location, nucleus.pt_position.iloc[0])
+
+    def test_soma_point_overridden_to_none_leaves_no_soma(
+        self, root_id, l2_table, l2_graph, nucleus
+    ):
+        client = make_client(l2_table, l2_graph, nucleus)
+        cell = load_cell_from_l2graph(
+            root_id, client, skeleton_kwargs={"soma_point": None}
+        )
+        assert cell.meta["soma_source"] is None
+        assert cell.meta["soma_point"] is None
+
+    def test_root_in_skeleton_kwargs_replaces_the_soma(
+        self, root_id, l2_table, l2_graph, nucleus
+    ):
+        client = make_client(l2_table, l2_graph, nucleus)
+        root = int(l2_table.index[0])
+        cell = load_cell_from_l2graph(root_id, client, skeleton_kwargs={"root": root})
+        assert np.allclose(
+            cell.skeleton.root_location, l2_table.loc[root, XYZ].to_numpy(dtype=float)
+        )
+        assert cell.meta["soma_source"] is None
+        assert cell.meta["soma_point"] is None
+
+    def test_unpopulated_l2_cache_gives_a_clear_error(
+        self, root_id, l2_table, l2_graph, nucleus
+    ):
+        # With no entries the cache returns no columns either.
+        empty = pd.DataFrame(index=pd.Index([], dtype=np.int64, name="l2_id"))
+        client = make_client(empty, l2_graph, nucleus)
+        with pytest.raises(ValueError, match="L2 cache may not be populated"):
+            load_cell_from_l2graph(root_id, client)
+
 
 class TestLoaderSynapses:
     @pytest.fixture
@@ -433,6 +484,40 @@ class TestLoaderSynapses:
             root_id, synapse_client, synapses=True, compartment_labeler=Codes()
         )
         assert set(np.unique(cell.skeleton.get_feature("compartment"))) == {1, 3}
+
+    def test_soma_override_is_not_marked_soma_by_labeler(self, root_id, synapse_client):
+        class EverythingAxon:
+            def predict(self, cell):
+                return np.full(cell.skeleton.n_vertices, "axon", dtype=object)
+
+        cell = load_cell_from_l2graph(
+            root_id,
+            synapse_client,
+            synapses=True,
+            compartment_labeler=EverythingAxon(),
+            skeleton_kwargs={"soma_point": None},
+        )
+        assert (cell.skeleton.get_feature("compartment") == 2).all()
+
+    def test_compartment_labeler_rejects_a_vertex_model(self, root_id, synapse_client):
+        # A vertex model returns class indices, which would otherwise be read
+        # as SWC codes (axon=1 -> soma).
+        from ossify.compartments import SkeletonVertexModel
+
+        class IndexModel(SkeletonVertexModel):
+            def score(self, features):
+                raise AssertionError("should not be called")
+
+            def predict(self, cell):
+                return np.ones(cell.skeleton.n_vertices, dtype=int)
+
+        with pytest.raises(TypeError, match="load_labeler"):
+            load_cell_from_l2graph(
+                root_id,
+                synapse_client,
+                synapses=True,
+                compartment_labeler=IndexModel(),
+            )
 
     def test_compartment_labeler_unknown_label_raises(self, root_id, synapse_client):
         class Odd:

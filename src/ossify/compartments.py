@@ -351,7 +351,9 @@ DEFAULT_FEATURE_SPEC: List[FeatureDef] = [
 ]
 
 
-def _safe_ratio(numerator, denominator) -> np.ndarray:
+def _safe_ratio(
+    numerator: Union[np.ndarray, pd.Series], denominator: Union[np.ndarray, pd.Series]
+) -> np.ndarray:
     """Elementwise ratio that is NaN, not infinite, where the denominator is 0."""
     numerator = np.asarray(numerator, dtype=float)
     denominator = np.asarray(denominator, dtype=float)
@@ -1312,6 +1314,24 @@ class AxonLabel(SkeletonVertexModel):
 # --- Probability encoder ----------------------------------------------------
 
 
+def _feature_arguments(
+    feature_set: Optional[str], feature_spec: Optional[List[FeatureDef]]
+) -> dict:
+    """Feature arguments for a model built from a config.
+
+    A ``feature_spec`` passed in replaces the config's named ``feature_set``,
+    keeping that set's windows so the feature columns still line up. The
+    model then counts as having a custom spec and cannot be saved.
+    """
+    if feature_spec is None or feature_set is None:
+        return {"feature_spec": feature_spec, "feature_set": feature_set}
+    if feature_set not in FEATURE_SETS:
+        raise ValueError(
+            f"Unknown feature_set {feature_set!r}; choose from {sorted(FEATURE_SETS)}."
+        )
+    return {"feature_spec": feature_spec, "windows": FEATURE_SETS[feature_set][1]}
+
+
 def _load_xgboost_classifier(filepath):
     """Load a saved XGBoost classifier from ``filepath`` (booster JSON/UBJ)."""
     import xgboost
@@ -1441,7 +1461,7 @@ class ProbaVertexModel(SkeletonVertexModel):
             return config
         if config is not None:
             path = pathlib.Path(config)
-            if path.parent != pathlib.Path("."):
+            if path.is_file() or path.parent != pathlib.Path("."):
                 # A config file of your own: its model_file is read relative to it.
                 return load_model_config(path.name, dir=str(path.parent))
         return load_model_config(config, dir=None)
@@ -1459,11 +1479,15 @@ class ProbaVertexModel(SkeletonVertexModel):
 
         ``config`` is the name of a bundled model, the path of a config file
         of your own (its ``model_file`` is read relative to the config), or a
-        config dict. Loads the estimator, feature columns, hop settings and,
-        if the config has a ``feature_set`` key, that named feature set (see
-        :data:`FEATURE_SETS`). ``smooth_alpha`` defaults to
-        the config's ``spread_alpha``; ``unary_clip`` to the config's ``unary_clip``
-        key, falling back to :data:`DEFAULT_UNARY_CLIP`.
+        config dict. A config file that exists is always read as your own,
+        even when named without a folder; otherwise a bare name is looked up
+        among the bundled models. Loads the estimator, feature columns, hop
+        settings and, if the config has a ``feature_set`` key, that named
+        feature set (see :data:`FEATURE_SETS`). A ``feature_spec`` given here
+        replaces the named set's spec but keeps its windows; like any custom
+        spec it cannot then be saved with :meth:`to_dict`. ``smooth_alpha``
+        defaults to the config's ``spread_alpha``; ``unary_clip`` to the
+        config's ``unary_clip`` key, falling back to :data:`DEFAULT_UNARY_CLIP`.
         """
         config_ref = config if config is not None else DEFAULT_MODEL
         resolved = cls._resolve_config(config)
@@ -1479,8 +1503,7 @@ class ProbaVertexModel(SkeletonVertexModel):
             bidirectional_hops=resolved.get("bidirectional_hops", 0),
             smooth_alpha=smooth_alpha,
             unary_clip=unary_clip,
-            feature_spec=feature_spec,
-            feature_set=resolved.get("feature_set"),
+            **_feature_arguments(resolved.get("feature_set"), feature_spec),
         )
         obj._config_ref = config_ref
         return obj
@@ -1586,8 +1609,7 @@ class ProbaVertexModel(SkeletonVertexModel):
             bidirectional_hops=resolved.get("bidirectional_hops", 0),
             smooth_alpha=d.get("smooth_alpha"),
             unary_clip=d.get("unary_clip", DEFAULT_UNARY_CLIP),
-            feature_spec=feature_spec,
-            feature_set=resolved.get("feature_set"),
+            **_feature_arguments(resolved.get("feature_set"), feature_spec),
         )
         obj._config_ref = d["config"]
         return obj

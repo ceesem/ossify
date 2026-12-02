@@ -44,8 +44,9 @@ _BULK_SKELETON_CHUNK = 500
 class CompartmentLabeler(Protocol):
     """Anything that labels a cell's skeleton vertices by compartment.
 
-    :class:`ossify.compartments.StructuredLabeler` and
-    :class:`ossify.compartments.SkeletonVertexModel` both qualify.
+    :class:`ossify.compartments.StructuredLabeler` qualifies. A bare
+    :class:`ossify.compartments.SkeletonVertexModel` does not: it predicts
+    class indices rather than compartment names.
     """
 
     def predict(self, cell: Cell) -> np.ndarray:
@@ -388,6 +389,10 @@ def load_cell_from_client(
 # Attributes needed to place level-2 vertices and to find the soma from them.
 _L2_SKELETON_ATTRIBUTES = ["rep_coord_nm", "max_dt_nm", "size_nm3"]
 _L2_SPATIAL_COLUMNS = ["rep_coord_nm_x", "rep_coord_nm_y", "rep_coord_nm_z"]
+_L2_SOMA_COLUMNS = ["max_dt_nm", "size_nm3"]
+# skeleton_kwargs that set up the root their own way, which soma detection
+# cannot be combined with.
+_ROOT_OVERRIDES = ("soma_radius", "soma_mask", "root")
 # The L2 cache answers at a steady rate per id, so one large request is slow
 # and several smaller ones side by side are not. Below this size a request is
 # quick enough that splitting it further only adds overhead.
@@ -554,7 +559,7 @@ def _lookup_soma_point(
             "is ambiguous. The soma is taken from the graph instead, which "
             "picks the largest. Pass soma_point to choose.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
     return None
 
@@ -602,6 +607,10 @@ def _fetch_l2_graph(
         l2_ids = np.unique(edges)
 
     l2_df = _get_l2data_table_chunked(client, l2_ids, attributes, max_workers)
+    # Ids the cache has not computed come back with no columns at all if none
+    # of them has been, so make sure the ones relied on below are present.
+    needed = _L2_SPATIAL_COLUMNS + _L2_SOMA_COLUMNS
+    l2_df = l2_df.reindex(columns=l2_df.columns.union(needed, sort=False))
     l2_df[_L2_SPATIAL_COLUMNS] = _fill_missing_positions(
         _blank_origin_positions(l2_df[_L2_SPATIAL_COLUMNS].to_numpy(dtype=float)),
         np.searchsorted(l2_ids, edges),
@@ -778,9 +787,13 @@ def load_cell_from_l2graph(
         Skeletonization invalidation distance in nanometers. Default 7500.
     skeleton_kwargs : Optional[dict]
         Further arguments for :func:`ossify.skeletonization.skeletonize`,
-        for example ``{"soma_radius": 7500}`` for a ball collapse (with
-        ``detect_soma=False``) or ``{"method": "pcg_skel"}``. These take
-        precedence over the arguments above.
+        for example ``{"soma_radius": 7500}`` for a ball collapse or
+        ``{"method": "pcg_skel"}``. These take precedence over the arguments
+        above. ``method="pcg_skel"``, ``soma_radius``, ``soma_mask`` and
+        ``root`` turn soma detection off, unless ``detect_soma`` is given here
+        too. A ``root`` here replaces the soma, and a ``soma_point`` replaces
+        the one found (None leaves the skeleton without a soma); the
+        ``soma_source`` and ``soma_point`` in ``cell.meta`` follow.
     skeleton_radius : bool
         Whether to add ``radius`` and ``radius_local`` features to the
         skeleton (see :func:`ossify.skeletonization.add_skeleton_radius`).
@@ -815,8 +828,12 @@ def load_cell_from_l2graph(
 
     Raises
     ------
+    TypeError
+        If ``compartment_labeler`` is a bare ``SkeletonVertexModel``; wrap it
+        in a ``StructuredLabeler`` first.
     ValueError
-        If ``root_id`` is not valid at ``timestamp``.
+        If ``root_id`` is not valid at ``timestamp``, or the L2 cache has no
+        positions for the cell.
 
     Notes
     -----
@@ -874,16 +891,16 @@ def load_cell_from_l2graph(
             lookup=lookup_soma,
             guess=guess_soma,
         )
+        arguments, soma_point, soma_source = _skeleton_arguments(
+            soma_point,
+            soma_source,
+            invalidation=invalidation,
+            detect_soma=detect_soma,
+            skeleton_kwargs=skeleton_kwargs or {},
+        )
         has_soma = soma_point is not None
         nrn.meta["soma_source"] = soma_source
         nrn.meta["soma_point"] = soma_point.tolist() if has_soma else None
-
-        arguments = dict(
-            invalidation=invalidation,
-            soma_point=soma_point,
-            detect_soma=detect_soma and has_soma,
-        )
-        arguments.update(skeleton_kwargs or {})
         skeletonize(nrn, **arguments)
         if skeleton_radius:
             add_skeleton_radius(nrn)
@@ -921,6 +938,72 @@ def load_cell_from_l2graph(
     return nrn
 
 
+def _skeleton_arguments(
+    soma_point: Optional[np.ndarray],
+    soma_source: Optional[str],
+    *,
+    invalidation: float,
+    detect_soma: bool,
+    skeleton_kwargs: dict,
+) -> Tuple[dict, Optional[np.ndarray], Optional[str]]:
+    """Arguments for :func:`skeletonize`, and the soma they leave the skeleton.
+
+    ``skeleton_kwargs`` take precedence. Where they set up the root another
+    way, the named arguments step aside instead of clashing with them:
+
+    - ``method="pcg_skel"``, ``soma_radius``, ``soma_mask`` or ``root`` turn
+      soma detection off, which none of them can be combined with;
+    - ``root`` replaces the soma, so the skeleton has none;
+    - ``soma_point`` replaces the soma that was found, or removes it if None.
+
+    An explicit ``detect_soma`` in ``skeleton_kwargs`` is passed on as given.
+
+    Parameters
+    ----------
+    soma_point : Optional[np.ndarray]
+        Soma location found by :func:`_resolve_soma_point`, or None.
+    soma_source : Optional[str]
+        Where ``soma_point`` came from.
+    invalidation : float
+        Skeletonization invalidation distance.
+    detect_soma : bool
+        Whether soma detection was asked for.
+    skeleton_kwargs : dict
+        Further arguments for :func:`skeletonize`.
+
+    Returns
+    -------
+    arguments : dict
+        Keyword arguments for :func:`skeletonize`.
+    soma_point : Optional[np.ndarray]
+        The soma the skeleton is rooted at, or None.
+    soma_source : Optional[str]
+        Where it came from: as given, ``"given"`` if ``skeleton_kwargs`` set
+        it, or None.
+    """
+    overrides = dict(skeleton_kwargs)
+    if overrides.get("root") is not None:
+        soma_point, soma_source = None, None
+    if "soma_point" in overrides:
+        given = overrides["soma_point"]
+        soma_point = (
+            None if given is None else np.asarray(given, dtype=float).reshape(3)
+        )
+        soma_source = None if given is None else "given"
+
+    own_root = overrides.get("method") == "pcg_skel" or any(
+        overrides.get(name) is not None for name in _ROOT_OVERRIDES
+    )
+    arguments = dict(
+        invalidation=invalidation,
+        soma_point=soma_point,
+        detect_soma=detect_soma and soma_point is not None and not own_root,
+    )
+    arguments.update(overrides)
+    arguments["soma_point"] = soma_point
+    return arguments, soma_point, soma_source
+
+
 def _labeler_compartments(
     cell: Cell, labeler: "CompartmentLabeler", has_soma: bool
 ) -> np.ndarray:
@@ -944,10 +1027,23 @@ def _labeler_compartments(
 
     Raises
     ------
+    TypeError
+        If ``labeler`` is a bare ``SkeletonVertexModel``, whose class indices
+        cannot be told apart from SWC codes.
     ValueError
         If the labeler cannot run on this cell, returns the wrong number of
         labels, or returns a label that is not an SWC compartment.
     """
+    # Imported here: compartments pulls in model machinery translate otherwise
+    # has no need of.
+    from .compartments import SkeletonVertexModel
+
+    if isinstance(labeler, SkeletonVertexModel):
+        raise TypeError(
+            f"{type(labeler).__name__} predicts class indices, which carry no "
+            "compartment names. Wrap it in a StructuredLabeler, for example "
+            "with ossify.compartments.load_labeler(<model name>), and pass that."
+        )
     skel = cell.skeleton
     try:
         predicted = np.asarray(labeler.predict(cell))

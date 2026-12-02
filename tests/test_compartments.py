@@ -658,3 +658,43 @@ def test_every_bundled_model_carries_its_decode(name):
     assert schema.classes == ["dendrite", "axon"]
     assert schema.root_classes == ["dendrite"]
     assert isinstance(decode["absorb_min_size"], int)
+
+
+def test_from_config_reads_own_file_by_bare_name(cell, tmp_path, monkeypatch):
+    # A config in the working directory, named without a folder, is the
+    # user's file and not a bundled model.
+    fitted, columns = _fit_tiny(cell, "local")
+    fitted.save_model(tmp_path / "mine.ubj")
+    (tmp_path / "mine.json").write_text(
+        json.dumps(
+            {
+                "model_file": "mine.ubj",
+                "feature_columns": columns,
+                "feature_set": "local",
+            }
+        )
+    )
+    monkeypatch.chdir(tmp_path)
+    loaded = ProbaVertexModel.from_config("mine.json")
+    assert loaded.feature_columns == columns
+
+
+def test_from_config_feature_spec_overrides_named_set():
+    # Every new bundled model names a feature set; an explicit spec replaces it.
+    model = ProbaVertexModel.from_config("v1dd_local", feature_spec=LOCAL_FEATURE_SPEC)
+    assert model._feature_spec is LOCAL_FEATURE_SPEC
+    assert model._windows == list(LOCAL_WINDOWS)
+
+
+def test_from_dict_feature_spec_overrides_named_set():
+    d = ProbaVertexModel.from_config("v1dd_local").to_dict()
+    model = ProbaVertexModel.from_dict(d, feature_spec=LOCAL_FEATURE_SPEC)
+    assert model._feature_spec is LOCAL_FEATURE_SPEC
+
+
+def test_overridden_feature_spec_is_not_saved_as_the_named_set():
+    # A custom spec may hold callables, so it must not be silently dropped
+    # and replaced by the named set on save.
+    model = ProbaVertexModel.from_config("v1dd_local", feature_spec=LOCAL_FEATURE_SPEC)
+    with pytest.raises(ValueError, match="custom feature_spec"):
+        model.to_dict()
