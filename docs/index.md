@@ -58,6 +58,17 @@ See [Core Concepts](concepts.md) for the full picture, or jump to [Getting Start
 pip install ossify
 ```
 
+Optional extras add features that need heavier dependencies:
+
+| Extra | Adds |
+| --- | --- |
+| `viz` | 3D rendering with PyVista |
+| `compartments` | Axon and dendrite compartment models |
+| `neuroglancer` | Export to Neuroglancer with nglui |
+| `legacy` | Importing legacy MeshWork files |
+
+Install one or more with, for example, `pip install 'ossify[viz,neuroglancer]'`.
+
 Ossify requires Python 3.11 or higher. For `uv` users, add it to your `pyproject.toml`.
 
 !!! note "Pre-release"

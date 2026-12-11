@@ -648,19 +648,27 @@ state.add_layer(export.annotation_layer("pre_syn", name="outputs", color="#ff604
 state.add_layer(export.annotation_layer("post_syn", name="inputs", color="#40c0ff"))
 ```
 
-Every exported point is related to its cell through the `cell_id`
-relationship. The annotation layers are linked to the skeleton layer and
-filtered by it, so selecting cells shows their synapses. Skeleton features
-become float32 vertex attributes that shaders can use by name. Annotation
-features become properties: strings, categoricals and booleans are stored as
-enums, and integers too large for 32 bits are rejected. Store IDs as
-relationships instead. Segment properties that already exist elsewhere can be
-given as a URL, such as `"precomputed://gs://my-bucket/props"`: they are linked
-from the skeleton layer as an extra source rather than copied. Cell IDs must be
-segment IDs. A cell that fails to load or lacks a requested layer or feature
-stops the export, or is skipped with a warning under `errors="skip"`. Problems
-in the data are caught at the cell where they occur, before its skeleton
-uploads. This needs the `neuroglancer` extra: `pip install 'ossify[neuroglancer]'`.
+This needs the `neuroglancer` extra: `pip install 'ossify[neuroglancer]'`.
+
+- **Cells.** Cell IDs must be segment IDs (root IDs), since Neuroglancer looks
+  up skeletons and segment properties by them.
+- **Linking.** Every exported point is related to its cell through the
+  `cell_id` relationship. The annotation layers are linked to the skeleton
+  layer and filtered by it, so selecting cells shows their synapses.
+- **Skeleton features** become float32 vertex attributes that shaders can use
+  by name.
+- **Annotation features** become properties: strings, categoricals and
+  booleans are stored as enums, and integers too large for 32 bits are
+  rejected. Store IDs as relationships instead.
+- **Positions** are in nm, the units ossify uses.
+- **Segment properties** that already exist elsewhere can be given as a URL,
+  such as `"precomputed://gs://my-bucket/props"`: they are linked from the
+  skeleton layer as an extra source rather than copied.
+- **Errors.** A cell that fails to load or lacks a requested layer or feature
+  stops the export, or is skipped with a warning under `errors="skip"`.
+  Problems in the data are caught at the cell where they occur, before its
+  skeleton uploads. Annotations are not overwritten: writing to a path that
+  already holds them raises an error before anything uploads.
 
 For finer control, call nglui directly. The output of `export_skeleton_arrays`
 matches the arguments of `nglui.skeletons.SkeletonManager.upload_skeleton`:
@@ -677,6 +685,32 @@ skm.upload_skeletons(
     for root_id, cell in ossify.load_cells(paths, n_threads=8)
 )
 ```
+
+Likewise, `export_annotation_table` produces a table that
+`nglui.precomputed.PointAnnotationWriter` can write. Positions are in nm, so
+give a 1 nm resolution, or set `data_resolution=[1, 1, 1]` to write at the
+resolution of a segmentation source:
+
+```python
+import pandas as pd
+from nglui.precomputed import PointAnnotationWriter
+
+table = pd.concat(
+    ossify.export_annotation_table(cell, "post_syn", ["size", "compartment"]).assign(cell_id=root_id)
+    for root_id, cell in ossify.load_cells(paths, n_threads=8)
+)
+PointAnnotationWriter(
+    resolution=[1, 1, 1],
+    point_column=["x", "y", "z"],
+    property_columns=["size", "compartment"],
+    relationship_columns="cell_id",
+).write(table, "gs://my-bucket/ngl-export/post_syn")
+```
+
+See the nglui guides to
+[skeletons](https://caveconnectome.github.io/nglui/usage/skeletons/) and
+[precomputed annotations](https://caveconnectome.github.io/nglui/usage/annotations/)
+for more.
 
 ## Working with External Formats
 

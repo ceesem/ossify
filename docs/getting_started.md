@@ -8,6 +8,17 @@ This tutorial walks through ossify's core features using a real neuron. Every co
 pip install ossify
 ```
 
+Optional extras add features that need heavier dependencies:
+
+| Extra | Adds |
+| --- | --- |
+| `viz` | 3D rendering with PyVista |
+| `compartments` | Axon and dendrite compartment models |
+| `neuroglancer` | Export to Neuroglancer with nglui |
+| `legacy` | Importing legacy MeshWork files |
+
+Install one or more with, for example, `pip install 'ossify[viz,neuroglancer]'`.
+
 ## Load the Example Cell
 
 This cell is a real neuron from the MICrONS dataset, hosted as an `.osy` file on GitHub.
