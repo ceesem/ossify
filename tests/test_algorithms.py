@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -442,3 +444,59 @@ class TestSubtreeAndPathAggregates:
         sk = self._branched_cell().skeleton
         with pytest.raises(ValueError):
             algorithms.subtree_aggregate(sk, np.ones(5), agg="median")
+
+
+class TestDistributionEntropyEmptyCompartments:
+    """Empty compartments must give finite entropy (0 log 0 = 0), never
+    uninitialized memory from ufuncs called with `where` but no `out`."""
+
+    @staticmethod
+    def _poison_freed_memory(shape):
+        # Leave inf and NaN in freed memory that a later allocation may reuse.
+        for fill in (np.inf, np.nan):
+            junk = np.full(shape, fill)
+            del junk
+
+    def test_all_zero_row_matches_hand_computed_entropy(self):
+        counts = np.array([[5, 0], [0, 0], [3, 3]])
+        # Row 0 is pure (entropy 0), row 1 is empty (weight 0), row 2 is
+        # 50/50 (entropy 1 bit) and carries 6 of 11 synapses.
+        expected = 6 / 11
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for _ in range(200):
+                self._poison_freed_memory(counts.shape)
+                result = algorithms._distribution_entropy(counts)
+                assert np.isfinite(result)
+                assert result == pytest.approx(expected)
+
+    def test_integer_and_list_input(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            from_ints = algorithms._distribution_entropy(np.array([[2, 2], [0, 0]]))
+            from_list = algorithms._distribution_entropy([[2, 2], [0, 0]])
+        assert from_ints == pytest.approx(1.0)
+        assert from_list == pytest.approx(1.0)
+
+    def test_all_zero_counts(self):
+        assert algorithms._distribution_entropy(np.zeros((2, 2), dtype=int)) == 0
+
+    @pytest.mark.parametrize(
+        "counts",
+        [
+            (10, 0, 0, 0),
+            (10, 5, 0, 0),
+            (0, 0, 10, 5),
+            (0, 7, 3, 0),
+            (4, 0, 0, 9),
+            (1, 1, 0, 0),
+        ],
+    )
+    def test_segregation_index_with_an_empty_compartment_is_finite(self, counts):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for _ in range(200):
+                self._poison_freed_memory((2, 2))
+                result = algorithms.segregation_index(*counts)
+                assert np.isfinite(result)
+                assert 0 <= result <= 1

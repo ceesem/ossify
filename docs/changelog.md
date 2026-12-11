@@ -29,6 +29,14 @@
 - **`load_cell_from_l2graph(..., compartment_labeler=...)`** labels a cell with
   a model as it is built.
 
+### Bug fixes
+
+- Fix uninitialized memory in `_distribution_entropy` that could give NaN
+  segregation indices. A compartment with no synapses left entries of the
+  probability and log arrays unset, so leftover `inf` or `NaN` in memory could
+  turn `0 · log 0` into NaN and change axon/dendrite split selection. Results
+  for well-formed inputs are unchanged.
+
 ## 0.3.1
 
 ### New
