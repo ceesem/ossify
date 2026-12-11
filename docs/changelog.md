@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### New
 
 - **Bulk loading and skeleton arrays.** `load_cells` lazily loads a collection
   of cells or `.osy` paths in a thread pool, from a list, a mapping, or a
-  `CellFiles` folder (`CellFiles.list()` lists its cells), and `export_skeleton_arrays` turns a
-  skeleton or graph layer into vertices, positional edges and per-vertex
-  feature arrays, with codebooks for categorical features. The output plugs
+  `CellFiles` folder (`CellFiles.list()` lists its cells), and
+  `export_skeleton_arrays` turns a skeleton or graph layer into vertices,
+  positional edges and per-vertex feature arrays, with codebooks for
+  categorical features. The output plugs
   into `nglui.skeletons.SkeletonManager` for Neuroglancer export.
   `export_annotation_table` flattens a point annotation into positions and
   features, mapping morphology features such as compartment onto its points.
@@ -17,7 +18,21 @@
   attributes, optional segment properties, and point annotations such as
   synapses linked to their cells. The returned `NeuroglancerExport` builds the
   matching viewer layers. `segment_properties=True` lists the exported root
-  IDs so the viewer's segment list shows every cell. Install with `pip install 'ossify[neuroglancer]'`.
+  IDs so the viewer's segment list shows every cell. Install with
+  `pip install 'ossify[neuroglancer]'`.
+
+### Bug fixes
+
+- Fix uninitialized memory in `_distribution_entropy` that could give NaN
+  segregation indices. A compartment with no synapses left entries of the
+  probability and log arrays unset, so leftover `inf` or `NaN` in memory could
+  turn `0 · log 0` into NaN and change axon/dendrite split selection. Results
+  for well-formed inputs are unchanged.
+
+## 0.4.0
+
+### New
+
 - **Local skeletonization.** `ossify.skeletonize` builds a skeleton on a
   cell's graph layer without the skeleton service, with soma detection
   (`detect_soma`, `find_soma_point`) and radius (`add_skeleton_radius`).
@@ -42,14 +57,6 @@
   separates a cell's outputs from its inputs, for screening training cells.
 - **`load_cell_from_l2graph(..., compartment_labeler=...)`** labels a cell with
   a model as it is built.
-
-### Bug fixes
-
-- Fix uninitialized memory in `_distribution_entropy` that could give NaN
-  segregation indices. A compartment with no synapses left entries of the
-  probability and log arrays unset, so leftover `inf` or `NaN` in memory could
-  turn `0 · log 0` into NaN and change axon/dendrite split selection. Results
-  for well-formed inputs are unchanged.
 
 ## 0.3.1
 
