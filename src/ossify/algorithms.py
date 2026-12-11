@@ -340,14 +340,15 @@ def branch_order(cell: Union[Cell, SkeletonLayer]) -> np.ndarray:
 
 def _distribution_entropy(counts: np.ndarray) -> float:
     """Compute the distribution entropy of a Nx2 set of synapse counts per compartment."""
+    counts = np.asarray(counts, dtype=float)
     if np.sum(counts) == 0:
         return 0
-    ps = np.divide(
-        counts,
-        np.sum(counts, axis=1)[:, np.newaxis],
-        where=np.sum(counts, axis=1)[:, np.newaxis] > 0,
-    )
-    Hpart = np.sum(np.multiply(ps, np.log2(ps, where=ps > 0)), axis=1)
+    # Zero-filled outputs: without `out`, numpy leaves the masked-out entries
+    # uninitialized, and leftover inf or NaN there turns 0 * log(0) into NaN.
+    row_sums = np.sum(counts, axis=1)[:, np.newaxis]
+    ps = np.divide(counts, row_sums, out=np.zeros_like(counts), where=row_sums > 0)
+    log_ps = np.log2(ps, out=np.zeros_like(ps), where=ps > 0)
+    Hpart = np.sum(ps * log_ps, axis=1)
     Hws = np.sum(counts, axis=1) / np.sum(counts)
     Htot = -np.sum(Hpart * Hws)
     return Htot
