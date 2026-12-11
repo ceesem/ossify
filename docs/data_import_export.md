@@ -78,6 +78,9 @@ print(f"Is remote: {cf.remote}")
 # Save and load with manager
 cf.save(cell, "neuron_001.osy", allow_overwrite=True)
 loaded_cell = cf.load("neuron_001.osy")
+
+# List the .osy files in the folder
+cf.list()  # ['864691135336055529.osy', 'neuron_001.osy', ...]
 ```
 
 ## CAVEclient Integration
@@ -588,6 +591,19 @@ Pass a plain list of cells or paths to key each cell by its `name`. With
 `errors="skip"`, cells that fail to load are reported with a warning and left
 out.
 
+To load from a folder, pass a `CellFiles`: on its own it loads every `.osy`
+file in the folder, keyed by cell name, and with `cell_files` it loads
+`{root_id}.osy` for each ID you give. Loading goes through that `CellFiles`,
+so its settings, such as `use_https`, apply:
+
+```python
+files = ossify.CellFiles("gs://my-bucket/cells")
+for root_id, cell in ossify.load_cells(files, n_threads=8):          # every cell
+    ...
+for root_id, cell in ossify.load_cells(root_ids, cell_files=files):  # some cells
+    ...
+```
+
 ### Exporting skeletons as arrays
 
 `export_skeleton_arrays` pulls the vertices, edges (as positional indices) and
@@ -638,7 +654,7 @@ export = ossify.neuroglancer.export_neuroglancer(
     client,                                  # or a segmentation source URL
     skeleton_features=["radius", "compartment", "is_axon"],
     annotations={"pre_syn": ["size"], "post_syn": ["size", "compartment"]},
-    segment_properties=props,                # optional: nglui SegmentProperties, or URL of existing ones
+    segment_properties=props,                # optional: SegmentProperties, URL of existing ones, or True for IDs only
     n_threads=8,
 )
 
@@ -661,7 +677,12 @@ This needs the `neuroglancer` extra: `pip install 'ossify[neuroglancer]'`.
   booleans are stored as enums, and integers too large for 32 bits are
   rejected. Store IDs as relationships instead.
 - **Positions** are in nm, the units ossify uses.
-- **Segment properties** that already exist elsewhere can be given as a URL,
+- **Cells from a folder.** Pass a `CellFiles` to export every cell in it, or
+  root IDs with `cell_files=` to export some, as for `load_cells`.
+- **Segment properties.** `segment_properties=True` uploads a plain list of
+  the exported root IDs, so the layer's segment list shows every cell even
+  when you didn't choose them by ID, as when exporting a whole folder.
+  Segment properties that already exist elsewhere can be given as a URL,
   such as `"precomputed://gs://my-bucket/props"`: they are linked from the
   skeleton layer as an extra source rather than copied.
 - **Errors.** A cell that fails to load or lacks a requested layer or feature

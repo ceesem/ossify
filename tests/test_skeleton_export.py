@@ -252,3 +252,63 @@ def test_annotation_table_unlinked_mapping_explains(full_cell):
 def test_load_cells_rejects_a_single_source(cells):
     with pytest.raises(TypeError, match="wrap a single cell or path in a list"):
         next(load_cells(cells))
+
+
+# ---------------------------------------------------------------------------
+# load_cells from a CellFiles folder
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cell_folder(tmp_path):
+    from ossify import CellFiles
+
+    files = CellFiles(tmp_path / "cells")
+    for i in (3, 1, 2):
+        files.save(_make_cell(i))
+    (tmp_path / "cells" / "notes.txt").write_text("not a cell")
+    (tmp_path / "cells" / "old").mkdir()
+    CellFiles(tmp_path / "cells" / "old").save(_make_cell(9))
+    return files
+
+
+def test_cell_files_list_only_osy_files_in_folder(cell_folder):
+    assert cell_folder.list() == ["1.osy", "2.osy", "3.osy"]
+
+
+@pytest.mark.parametrize("n_threads", [1, 3])
+def test_load_cells_from_cell_files_loads_every_cell(cell_folder, n_threads):
+    out = list(load_cells(cell_folder, n_threads=n_threads))
+    assert [k for k, _ in out] == [1, 2, 3]
+    assert all(cell.name == k for k, cell in out)
+
+
+def test_load_cells_by_id_from_cell_files(cell_folder):
+    out = list(load_cells([3, 1], cell_files=cell_folder))
+    assert [(k, cell.name) for k, cell in out] == [(3, 3), (1, 1)]
+
+
+def test_load_cells_cell_files_without_cells(cell_folder):
+    assert [k for k, _ in load_cells(cell_files=cell_folder)] == [1, 2, 3]
+
+
+def test_load_cells_mapping_of_filenames_from_cell_files(cell_folder):
+    out = list(load_cells({"a": "2.osy"}, cell_files=cell_folder))
+    assert [(k, cell.name) for k, cell in out] == [("a", 2)]
+
+
+def test_load_cells_cell_files_missing_id(cell_folder):
+    with pytest.raises(FileNotFoundError, match="5.osy"):
+        list(load_cells([1, 5], cell_files=cell_folder))
+    with pytest.warns(UserWarning, match="Skipping 5"):
+        keys = [k for k, _ in load_cells([1, 5], cell_files=cell_folder, errors="skip")]
+    assert keys == [1]
+
+
+def test_load_cells_cell_files_validation(cell_folder):
+    with pytest.raises(ValueError, match="not both"):
+        list(load_cells(cell_folder, cell_files=cell_folder))
+    with pytest.raises(TypeError, match="needs cells"):
+        list(load_cells())
+    with pytest.raises(TypeError, match="filenames"):
+        list(load_cells({1: _make_cell(1)}, cell_files=cell_folder))

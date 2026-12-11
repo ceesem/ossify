@@ -319,6 +319,48 @@ def test_linked_segment_properties(seg_path, out):
     assert url in urls
 
 
+def test_segment_properties_true_lists_exported_ids(seg_path, out):
+    import json
+
+    import cloudfiles
+
+    from ossify import Cell
+
+    with pytest.warns(UserWarning, match="Skipping 2"):
+        export_neuroglancer(
+            {3: _syn_cell(name=3), 2: Cell(name=2), 1: _syn_cell(name=1)},
+            out,
+            seg_path,
+            segment_properties=True,
+            errors="skip",
+        )
+    info = json.loads(cloudfiles.CloudFiles(out).get("segment_properties/info"))
+    assert info["inline"] == {"ids": ["3", "1"], "properties": []}
+
+
+def test_segment_properties_false_uploads_nothing(seg_path, out):
+    import cloudfiles
+
+    export_neuroglancer({1: _syn_cell()}, out, seg_path, segment_properties=False)
+    assert not cloudfiles.CloudFiles(out).exists("segment_properties/info")
+
+
+@pytest.mark.filterwarnings("ignore:Annotation 'syn' has an index")
+def test_export_from_cell_files(seg_path, tmp_path):
+    files = ossify.CellFiles(tmp_path / "cells")
+    for i in (1, 2):
+        files.save(_syn_cell(name=i))
+
+    export = export_neuroglancer(
+        files, f"file://{tmp_path}/all", seg_path, annotations="syn"
+    )
+    assert export.root_ids == [1, 2]
+    some = export_neuroglancer(
+        [2], f"file://{tmp_path}/some", seg_path, cell_files=files, annotations="syn"
+    )
+    assert some.root_ids == [2]
+
+
 def test_uploaded_segment_properties(seg_path, out):
     import json
 

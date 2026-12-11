@@ -18,6 +18,7 @@ import pandas as pd
 from .base import Cell
 from .file_io import (
     ANNOTATION_POSITION_COLUMNS,
+    CellFiles,
     CellSource,
     export_annotation_table,
     export_skeleton_arrays,
@@ -228,16 +229,17 @@ class NeuroglancerExport:
 
 
 def export_neuroglancer(
-    cells: Union[Mapping[Any, CellSource], Iterable[CellSource]],
+    cells: Union[Mapping[Any, CellSource], Iterable[CellSource], CellFiles, None],
     path: str,
     segmentation_source: Any,
     *,
+    cell_files: Optional[CellFiles] = None,
     skeleton_features: Optional[Union[str, Sequence[str]]] = None,
     categories: Optional[Mapping[str, Mapping[Any, int]]] = None,
     layer: str = Cell.SKEL_LN,
     annotations: Optional[Union[str, Sequence[str], Mapping[str, Any]]] = None,
     source_layers: Optional[Union[str, Sequence[str]]] = None,
-    segment_properties: Optional[Union[SegmentProperties, dict, str]] = None,
+    segment_properties: Optional[Union[SegmentProperties, dict, str, bool]] = None,
     n_threads: int = 1,
     errors: Literal["raise", "skip"] = "raise",
     batch_size: int = 100,
@@ -256,9 +258,13 @@ def export_neuroglancer(
 
     Parameters
     ----------
-    cells : mapping or iterable
+    cells : mapping, iterable, CellFiles or None
         Cells or ``.osy`` paths, as for `load_cells`. Their IDs must be the
-        segment IDs in ``segmentation_source``.
+        segment IDs in ``segmentation_source``. A `CellFiles` exports every
+        cell in its folder. With ``cell_files``, root IDs to load from it, or
+        None for every cell in it.
+    cell_files : CellFiles, optional
+        Folder to load cells from, as for `load_cells`.
     path : str
         Output root, such as ``"gs://bucket/export"`` or ``"file:///tmp/export"``.
     segmentation_source : CAVEclient or str
@@ -280,10 +286,12 @@ def export_neuroglancer(
     source_layers : str or sequence of str, optional
         Morphology layers to map annotation features from, when a feature name
         exists on more than one.
-    segment_properties : nglui.segmentprops.SegmentProperties, dict or str, optional
+    segment_properties : nglui.segmentprops.SegmentProperties, dict, str or bool, optional
         Segment properties to upload alongside the skeletons, or the URL of
         existing ones, such as ``"precomputed://gs://bucket/props"``, which
-        are linked from the skeleton layer instead of copied.
+        are linked from the skeleton layer instead of copied. ``True``
+        uploads a list of the exported root IDs with no other properties, so
+        the layer's segment list shows every exported cell.
     n_threads : int, default 1
         Threads for loading cells.
     errors : {"raise", "skip"}, default "raise"
@@ -318,6 +326,14 @@ def export_neuroglancer(
     >>> state = nglui.statebuilder.ViewerState(client=client)
     >>> state.add_layer(export.skeleton_layer(shader=shader))
     >>> state.add_layer(export.annotation_layer("post_syn", color="#40c0ff"))
+
+    Every cell in a folder, or some of them:
+
+    >>> files = ossify.CellFiles("gs://bucket/cells")
+    >>> export = ossify.neuroglancer.export_neuroglancer(files, "gs://bucket/export", client)
+    >>> export = ossify.neuroglancer.export_neuroglancer(
+    ...     root_ids, "gs://bucket/export", client, cell_files=files
+    ... )
     """
     SkeletonManager, PointAnnotationWriter = _import_nglui()
     path = path.removeprefix("precomputed://").rstrip("/")
@@ -330,6 +346,8 @@ def export_neuroglancer(
                 "which the export uses to link each point to its cell."
             )
     linked_properties = None
+    if segment_properties is False:
+        segment_properties = None
     if isinstance(segment_properties, str):
         linked_properties, segment_properties = segment_properties, None
     annotation_paths = {name: f"{path}/{ANNOTATION_DIR}/{name}" for name in spec}
@@ -348,7 +366,9 @@ def export_neuroglancer(
     numeric: dict[tuple[str, str], bool] = {}
 
     def skeletons():
-        for root_id, cell in load_cells(cells, n_threads=n_threads, errors=errors):
+        for root_id, cell in load_cells(
+            cells, cell_files=cell_files, n_threads=n_threads, errors=errors
+        ):
             segment_id = _segment_id(root_id)
             if segment_id in seen:
                 raise ValueError(f"Cell ID {segment_id} appears more than once.")
@@ -379,6 +399,10 @@ def export_neuroglancer(
             yield segment_id, arrays
 
     root_ids = manager.upload_skeletons(skeletons(), batch_size=batch_size)
+    if segment_properties is True:
+        from nglui.segmentprops import SegmentProperties
+
+        segment_properties = SegmentProperties(ids=[int(r) for r in root_ids])
     if segment_properties is not None:
         manager.upload_segment_properties(segment_properties)
 

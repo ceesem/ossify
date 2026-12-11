@@ -447,6 +447,28 @@ class CellFiles:
             )
         return self._import_neuron(f)
 
+    def list(self) -> list[str]:
+        """List the ``.osy`` files directly in this folder.
+
+        Returns
+        -------
+        list of str
+            Filenames, sorted, without the folder path.
+
+        Examples
+        --------
+        >>> CellFiles("gs://bucket/cells").list()
+        ['864691135336055529.osy', '864691135518510218.osy']
+        """
+        suffix = f".{OSSIFY_EXTENSION}"
+        try:
+            names = list(self.cf.list(flat=True))
+        except Exception:
+            if self._fallback_cf is None:
+                raise
+            names = list(self._fallback_cf.list(flat=True))
+        return sorted(n for n in names if n.endswith(suffix) and "/" not in n)
+
     def _import_neuron(self, file: bytes) -> Cell:
         return _import_neuron_from_bytes(file)
 
@@ -1130,8 +1152,11 @@ CellSource = Union[Cell, str, os.PathLike]
 
 
 def load_cells(
-    cells: Union[Mapping[Any, CellSource], Iterable[CellSource]],
+    cells: Union[
+        Mapping[Any, CellSource], Iterable[CellSource], CellFiles, None
+    ] = None,
     *,
+    cell_files: Optional[CellFiles] = None,
     n_threads: int = 1,
     errors: Literal["raise", "skip"] = "raise",
 ) -> Iterator[tuple[Any, Cell]]:
@@ -1143,10 +1168,16 @@ def load_cells(
 
     Parameters
     ----------
-    cells : mapping or iterable
+    cells : mapping, iterable or CellFiles
         Either ``{id: source}`` or an iterable of sources, where each source is
         a ``Cell`` or a path to an ``.osy`` file (local or cloud, as accepted by
         :func:`load_cell`). Without explicit ids, each cell's ``name`` is used.
+        A `CellFiles` loads every ``.osy`` file in its folder. With
+        ``cell_files``, sources are IDs (or ``{id: filename}``) instead.
+    cell_files : CellFiles, optional
+        Folder to load from. Each ID in ``cells`` loads ``{id}.osy`` through it,
+        keeping its settings, such as ``use_https``. Without ``cells``, every
+        ``.osy`` file in the folder is loaded.
     n_threads : int, default 1
         Number of cells to load concurrently. At most ``2 * n_threads`` cells
         are loaded ahead of the consumer.
@@ -1164,11 +1195,30 @@ def load_cells(
     >>> paths = {rid: f"gs://bucket/cells/{rid}.osy" for rid in root_ids}
     >>> for root_id, cell in ossify.load_cells(paths, n_threads=8):
     ...     process(root_id, cell)
+
+    From a folder of cells, some or all:
+
+    >>> files = ossify.CellFiles("gs://bucket/cells")
+    >>> for root_id, cell in ossify.load_cells(root_ids, cell_files=files):
+    ...     process(root_id, cell)
+    >>> for root_id, cell in ossify.load_cells(files, n_threads=8):
+    ...     process(root_id, cell)
     """
     if errors not in ("raise", "skip"):
         raise ValueError(f"errors must be 'raise' or 'skip', got {errors!r}")
     if n_threads < 1:
         raise ValueError(f"n_threads must be at least 1, got {n_threads}")
+    if isinstance(cells, CellFiles):
+        if cell_files is not None:
+            raise ValueError("Pass a CellFiles as cells or as cell_files, not both.")
+        cells, cell_files = None, cells
+    if cells is None:
+        if cell_files is None:
+            raise TypeError("load_cells needs cells, cell_files, or both.")
+        cells = cell_files.list()
+        by_id = False
+    else:
+        by_id = cell_files is not None
     if isinstance(cells, (str, bytes, os.PathLike, Cell)):
         raise TypeError(
             "cells must be a collection of cells or paths; wrap a single cell "
@@ -1176,17 +1226,27 @@ def load_cells(
         )
     if isinstance(cells, Mapping):
         items: Iterable[tuple[Any, CellSource]] = cells.items()
+    elif by_id:
+        items = ((cid, f"{cid}.{OSSIFY_EXTENSION}") for cid in cells)
     else:
         items = ((None, source) for source in cells)
+
+    def _read(source: CellSource) -> Any:
+        if cell_files is not None:
+            if not isinstance(source, str):
+                raise TypeError(
+                    f"With cell_files, sources must be filenames, got "
+                    f"{type(source).__name__}."
+                )
+            return cell_files.load(source)
+        if isinstance(source, (str, os.PathLike)):
+            return load_cell(str(source))
+        return source
 
     def _load(item: tuple[Any, CellSource]) -> tuple[Any, Optional[Cell]]:
         key, source = item
         try:
-            cell = (
-                load_cell(str(source))
-                if isinstance(source, (str, os.PathLike))
-                else source
-            )
+            cell = _read(source)
             if not isinstance(cell, Cell):
                 raise TypeError(f"Expected a Cell or path, got {type(cell).__name__}.")
         except Exception as e:
