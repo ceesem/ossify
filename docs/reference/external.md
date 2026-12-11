@@ -7,6 +7,7 @@ Ossify integrates with external data sources and analysis platforms to streamlin
 | Integration Category | Functions | Purpose |
 |---------------------|-----------|---------|
 | **[CAVE Integration](#cave-integration)** | `load_cell_from_client`, `load_cell_batch_from_client`, `fetch_frames_batch` | Connectome analysis via CAVE infrastructure |
+| **[Neuroglancer](#neuroglancer)** | `neuroglancer.export_neuroglancer` | Export skeletons, segment properties and annotations for viewing |
 
 ---
 
@@ -308,3 +309,32 @@ analysis_results = cave_to_analysis_pipeline(root_ids, client, "both")
     - **Data Validation**: Validate imported data before analysis
     - **Version Control**: Track skeleton service and dataset versions used
     - **Memory Management**: Consider memory usage when importing large datasets
+
+---
+
+## Neuroglancer {: .doc-heading}
+
+[Neuroglancer](https://github.com/google/neuroglancer) views skeletons and
+annotations from precomputed sources. `ossify.neuroglancer` exports cells to
+those formats, using [nglui](https://github.com/CAVEconnectome/nglui) for all
+writing. Install it with `pip install 'nglui[full,precomputed]'`.
+
+### export_neuroglancer
+
+::: ossify.neuroglancer.export_neuroglancer
+    options:
+        heading_level: 4
+        show_root_heading: true
+        show_root_full_path: false
+        show_signature_annotations: true
+        separate_signature: true
+        show_source: false
+
+### NeuroglancerExport
+
+::: ossify.neuroglancer.NeuroglancerExport
+    options:
+        heading_level: 4
+        show_root_heading: true
+        show_root_full_path: false
+        show_source: false

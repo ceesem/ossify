@@ -2,9 +2,12 @@ import io
 import os
 import tarfile
 import warnings
+from collections import deque
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from enum import IntEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Optional, Union
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, Optional, Union
 from urllib import parse
 
 import cloudfiles
@@ -26,11 +29,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "load_cell",
+    "load_cells",
     "save_cell",
     "CellFiles",
     "import_legacy_meshwork",
     "export_swc",
     "export_swc_dataframe",
+    "export_skeleton_arrays",
+    "export_annotation_table",
     "load_swc",
     "SWCCompartment",
     "SWC_UNDEFINED",
@@ -1118,6 +1124,288 @@ def _process_pcg_skel_import(cell: Cell) -> Cell:
         if anno in cell.annotations:
             cell.remove_annotation(anno)
     return cell
+
+
+CellSource = Union[Cell, str, os.PathLike]
+
+
+def load_cells(
+    cells: Union[Mapping[Any, CellSource], Iterable[CellSource]],
+    *,
+    n_threads: int = 1,
+    errors: Literal["raise", "skip"] = "raise",
+) -> Iterator[tuple[Any, Cell]]:
+    """Load a collection of cells lazily, yielding ``(id, cell)`` pairs.
+
+    Cells are loaded in a bounded thread pool and yielded in input order, so a
+    large collection can be processed one cell at a time without holding it
+    all in memory.
+
+    Parameters
+    ----------
+    cells : mapping or iterable
+        Either ``{id: source}`` or an iterable of sources, where each source is
+        a ``Cell`` or a path to an ``.osy`` file (local or cloud, as accepted by
+        :func:`load_cell`). Without explicit ids, each cell's ``name`` is used.
+    n_threads : int, default 1
+        Number of cells to load concurrently. At most ``2 * n_threads`` cells
+        are loaded ahead of the consumer.
+    errors : {"raise", "skip"}, default "raise"
+        With ``"skip"``, a cell that fails to load is reported with a warning
+        and left out.
+
+    Yields
+    ------
+    tuple
+        ``(id, cell)`` for each cell that loaded.
+
+    Examples
+    --------
+    >>> paths = {rid: f"gs://bucket/cells/{rid}.osy" for rid in root_ids}
+    >>> for root_id, cell in ossify.load_cells(paths, n_threads=8):
+    ...     process(root_id, cell)
+    """
+    if errors not in ("raise", "skip"):
+        raise ValueError(f"errors must be 'raise' or 'skip', got {errors!r}")
+    if n_threads < 1:
+        raise ValueError(f"n_threads must be at least 1, got {n_threads}")
+    if isinstance(cells, (str, bytes, os.PathLike, Cell)):
+        raise TypeError(
+            "cells must be a collection of cells or paths; wrap a single cell "
+            "or path in a list."
+        )
+    if isinstance(cells, Mapping):
+        items: Iterable[tuple[Any, CellSource]] = cells.items()
+    else:
+        items = ((None, source) for source in cells)
+
+    def _load(item: tuple[Any, CellSource]) -> tuple[Any, Optional[Cell]]:
+        key, source = item
+        try:
+            cell = (
+                load_cell(str(source))
+                if isinstance(source, (str, os.PathLike))
+                else source
+            )
+            if not isinstance(cell, Cell):
+                raise TypeError(f"Expected a Cell or path, got {type(cell).__name__}.")
+        except Exception as e:
+            if errors == "raise":
+                raise
+            label = key if key is not None else source
+            warnings.warn(f"Skipping {label}: {e}", stacklevel=4)
+            return key, None
+        return (cell.name if key is None else key), cell
+
+    with ThreadPoolExecutor(max_workers=n_threads) as pool:
+        pending: deque = deque()
+        item_iter = iter(items)
+        for item in item_iter:
+            pending.append(pool.submit(_load, item))
+            if len(pending) >= 2 * n_threads:
+                break
+        while pending:
+            key, cell = pending.popleft().result()
+            next_item = next(item_iter, None)
+            if next_item is not None:
+                pending.append(pool.submit(_load, next_item))
+            if cell is not None:
+                yield key, cell
+
+
+def export_skeleton_arrays(
+    source: Union[Cell, GraphLayer],
+    features: Optional[Union[str, Sequence[str]]] = None,
+    *,
+    layer: str = Cell.SKEL_LN,
+    categories: Optional[Mapping[str, Mapping[Any, int]]] = None,
+) -> dict:
+    """Extract vertices, edges and per-vertex features as plain arrays.
+
+    The output is format-neutral: it is what skeleton writers need, such as
+    ``nglui.skeletons.SkeletonManager.upload_skeleton`` for Neuroglancer
+    precomputed skeletons, whose keyword arguments it matches. Any layer with
+    edges works, including graph layers, since a viewer only needs vertices and
+    edges.
+
+    Parameters
+    ----------
+    source : Cell or GraphLayer
+        A cell, or a skeleton or graph layer.
+    features : str or sequence of str, optional
+        Layer features to include as per-vertex arrays.
+    layer : str, default "skeleton"
+        Layer to use when ``source`` is a cell.
+    categories : mapping of str to mapping, optional
+        Codebooks for non-numeric features, ``{feature: {value: code}}``.
+        Values are replaced by their integer codes; a value missing from the
+        codebook raises an error, so codes stay stable across cells. Every key
+        must be in ``features``.
+
+    Returns
+    -------
+    dict
+        ``vertices`` (N x 3), ``edges`` (M x 2 positional indices) and
+        ``vertex_attribute_data`` (feature name to length-N numeric array).
+        Booleans become ``uint8``; other numeric dtypes are kept.
+
+    Examples
+    --------
+    >>> manager = nglui.skeletons.SkeletonManager(
+    ...     client, "gs://bucket/skeletons", vertex_attributes=["radius", "compartment"]
+    ... )
+    >>> for root_id, cell in ossify.load_cells(paths, n_threads=8):
+    ...     manager.upload_skeleton(
+    ...         root_id, **ossify.export_skeleton_arrays(cell, ["radius", "compartment"])
+    ...     )
+    """
+    if isinstance(source, GraphLayer):
+        resolved = source
+    elif isinstance(source, Cell):
+        if layer not in source.layers:
+            raise KeyError(
+                f"Cell {source.name} has no layer {layer!r}. "
+                f"Available layers: {source.layers.names}"
+            )
+        resolved = source.layers[layer]
+        if not isinstance(resolved, GraphLayer):
+            raise TypeError(
+                f"Layer {layer!r} is a {type(resolved).__name__}; only layers "
+                "with edges (skeletons and graphs) can be exported as skeletons."
+            )
+    else:
+        raise TypeError(f"Expected a Cell or GraphLayer, got {type(source).__name__}.")
+
+    if features is None:
+        names: list[str] = []
+    elif isinstance(features, str):
+        names = [features]
+    else:
+        names = list(features)
+    categories = dict(categories or {})
+    unused = set(categories) - set(names)
+    if unused:
+        raise ValueError(
+            f"categories given for {sorted(unused)}, which are not in features."
+        )
+    missing = [name for name in names if name not in resolved.feature_names]
+    if missing:
+        raise KeyError(
+            f"Layer has no feature(s) {missing}. "
+            f"Available features: {resolved.feature_names}"
+        )
+
+    attributes = {}
+    for name in names:
+        values = resolved.get_feature(name)
+        if name in categories:
+            series = pd.Series(np.asarray(values, dtype=object))
+            codes = series.map(dict(categories[name]))
+            unmapped = codes.isna()
+            if unmapped.any():
+                bad = pd.unique(series[unmapped])[:10].tolist()
+                raise ValueError(f"Values of {name!r} not in its codebook: {bad}")
+            attributes[name] = codes.to_numpy().astype(np.int64)
+            continue
+        values = np.asarray(values)
+        if values.dtype.kind == "b":
+            values = values.astype(np.uint8)
+        if values.dtype.kind not in "iuf":
+            raise TypeError(
+                f"Feature {name!r} has dtype {values.dtype}; pass a codebook in "
+                "categories to export non-numeric features."
+            )
+        attributes[name] = values
+
+    return {
+        "vertices": np.asarray(resolved.vertices),
+        "edges": np.asarray(resolved.edges_positional).reshape(-1, 2),
+        "vertex_attribute_data": attributes,
+    }
+
+
+ANNOTATION_POSITION_COLUMNS = ("x", "y", "z")
+
+
+def export_annotation_table(
+    cell: Cell,
+    annotation: str,
+    features: Optional[Union[str, Sequence[str]]] = None,
+    *,
+    source_layers: Optional[Union[str, Sequence[str]]] = None,
+) -> pd.DataFrame:
+    """Flatten a point annotation into a table of positions and features.
+
+    The output is format-neutral, one row per point, for annotation writers
+    such as ``nglui.precomputed.PointAnnotationWriter``. Features can come from
+    the annotation itself or from the cell's morphology: a feature the
+    annotation does not have is mapped onto its points through their links,
+    so synapses can carry, for example, the compartment of the skeleton
+    vertex they sit on.
+
+    Parameters
+    ----------
+    cell : Cell
+        The cell holding the annotation.
+    annotation : str
+        Name of a point annotation, such as ``"pre_syn"``.
+    features : str or sequence of str, optional
+        Features to include. Names found on the annotation are copied; others
+        are mapped from the morphology layers with `Cell.get_features`.
+    source_layers : str or sequence of str, optional
+        Morphology layers to map features from, when a feature name exists on
+        more than one layer.
+
+    Returns
+    -------
+    pd.DataFrame
+        Indexed like the annotation (for synapses, the synapse ID), with
+        position columns ``x``, ``y``, ``z`` followed by the features in the
+        order given.
+
+    Examples
+    --------
+    >>> table = ossify.export_annotation_table(cell, "post_syn", ["size", "compartment"])
+    """
+    if annotation not in cell.annotations.names:
+        raise KeyError(
+            f"Cell {cell.name} has no annotation {annotation!r}. "
+            f"Available annotations: {cell.annotations.names}"
+        )
+    points = cell.annotations[annotation]
+    if features is None:
+        names: list[str] = []
+    elif isinstance(features, str):
+        names = [features]
+    else:
+        names = list(features)
+    clash = [name for name in names if name in ANNOTATION_POSITION_COLUMNS]
+    if clash:
+        raise ValueError(f"Feature names {clash} clash with the position columns.")
+
+    table = pd.DataFrame(
+        np.asarray(points.vertices),
+        index=points.nodes.index,
+        columns=list(ANNOTATION_POSITION_COLUMNS),
+    )
+    own = [name for name in names if name in points.feature_names]
+    mapped = [name for name in names if name not in own]
+    for name in own:
+        table[name] = points.nodes[name].to_numpy()
+    if mapped:
+        try:
+            values = cell.get_features(
+                mapped, target_layer=annotation, source_layers=source_layers
+            )
+        except ValueError as e:
+            raise ValueError(
+                f"Cannot map {mapped} onto annotation {annotation!r} of cell "
+                f"{cell.name}: {e}. Features not on the annotation are mapped from "
+                "the morphology, which needs the annotation to be linked to it."
+            ) from e
+        for name in mapped:
+            table[name] = values[name].reindex(table.index).to_numpy()
+    return table[list(ANNOTATION_POSITION_COLUMNS) + names]
 
 
 def export_swc_dataframe(

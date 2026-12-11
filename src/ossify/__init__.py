@@ -30,6 +30,9 @@ def __getattr__(name):
                 "ossify.plot3d requires pyvista. Install with "
                 "`pip install ossify[viz]` (or `uv add 'ossify[viz]'`)."
             ) from e
+    if name == "neuroglancer":
+        # nglui is an optional extra; the module imports it only when exporting.
+        return _importlib.import_module(".neuroglancer", __name__)
     if name == "compartments":
         # Module imports cleanly without xgboost; xgboost is only needed at
         # predict/load time (with a clear error). Lazy to mirror the optional extra.

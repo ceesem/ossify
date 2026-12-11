@@ -9,6 +9,7 @@ Ossify provides robust file I/O capabilities supporting local files, cloud stora
 | **[Core Functions](#core-functions)** | `load_cell`, `save_cell` | Primary interface for loading and saving cells |
 | **[File Management](#file-management)** | `CellFiles` | Advanced file operations and cloud storage |
 | **[SWC Format](#swc-format)** | `load_swc`, `export_swc`, `export_swc_dataframe` | Read and write the neuromorphology SWC format |
+| **[Bulk Loading and Arrays](#bulk-loading-and-skeleton-arrays)** | `load_cells`, `export_skeleton_arrays`, `export_annotation_table` | Load collections of cells and export skeletons and annotations as plain arrays and tables |
 
 ---
 
@@ -293,6 +294,47 @@ df.columns.tolist()
 # Rows are in topological order: each row's parent appears before it.
 # This is the same order export_swc writes to disk.
 ```
+
+---
+
+## Bulk Loading and Skeleton Arrays {: .doc-heading}
+
+Load collections of cells, and export skeletons as plain arrays for other tools such as
+nglui's `SkeletonManager`. See
+[Data Import and Export](../data_import_export.md#bulk-loading-and-skeleton-arrays).
+
+### load_cells
+
+::: ossify.load_cells
+    options:
+        heading_level: 4
+        show_root_heading: true
+        show_root_full_path: false
+        show_signature_annotations: true
+        separate_signature: true
+        show_source: false
+
+### export_skeleton_arrays
+
+::: ossify.export_skeleton_arrays
+    options:
+        heading_level: 4
+        show_root_heading: true
+        show_root_full_path: false
+        show_signature_annotations: true
+        separate_signature: true
+        show_source: false
+
+### export_annotation_table
+
+::: ossify.export_annotation_table
+    options:
+        heading_level: 4
+        show_root_heading: true
+        show_root_full_path: false
+        show_signature_annotations: true
+        separate_signature: true
+        show_source: false
 
 ---
 

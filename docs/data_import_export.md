@@ -570,6 +570,115 @@ palette = {
 Both forms are interchangeable — the flat aliases are just convenient
 references to the same enum members.
 
+## Bulk Loading and Skeleton Arrays
+
+### Loading many cells
+
+`load_cells` loads a collection of cells lazily, yielding `(id, cell)` pairs in
+input order. Loading runs in a thread pool with a bounded look-ahead, so large
+collections are processed one cell at a time:
+
+```python
+paths = {root_id: f"gs://my-bucket/cells/{root_id}.osy" for root_id in root_ids}
+for root_id, cell in ossify.load_cells(paths, n_threads=8, errors="skip"):
+    ...
+```
+
+Pass a plain list of cells or paths to key each cell by its `name`. With
+`errors="skip"`, cells that fail to load are reported with a warning and left
+out.
+
+### Exporting skeletons as arrays
+
+`export_skeleton_arrays` pulls the vertices, edges (as positional indices) and
+chosen per-vertex features out of a cell's skeleton, or any layer with edges,
+as plain numpy arrays:
+
+```python
+data = ossify.export_skeleton_arrays(
+    cell,
+    ["radius", "compartment", "is_axon"],
+    categories={"compartment": {"soma": 1, "axon": 2, "dendrite": 3}},  # only for non-numeric features
+)
+data["vertices"], data["edges"], data["vertex_attribute_data"]
+```
+
+Booleans become `0`/`1`, and non-numeric features need a codebook in
+`categories`; a value missing from the codebook is an error, so codes stay
+consistent across cells. `layer="graph"` exports a graph layer instead.
+
+### Exporting annotations as tables
+
+`export_annotation_table` flattens a point annotation into one row per point:
+positions in `x`, `y`, `z`, then the features you ask for. A feature the
+annotation has is copied; any other is mapped from the cell's morphology
+through the annotation's links, so synapses can carry the compartment of the
+skeleton vertex they sit on:
+
+```python
+table = ossify.export_annotation_table(cell, "post_syn", ["size", "compartment"])
+```
+
+The table keeps the annotation's index, such as synapse IDs.
+
+### Neuroglancer
+
+`ossify.neuroglancer.export_neuroglancer` exports a collection of cells to
+Neuroglancer in one pass. ossify extracts the data and
+[nglui](https://github.com/CAVEconnectome/nglui) writes it. Each cell's
+skeleton becomes a precomputed skeleton, and its point annotations become
+precomputed annotations linked to it:
+
+```python
+from nglui import statebuilder as sb
+
+export = ossify.neuroglancer.export_neuroglancer(
+    paths,                                   # {root_id: path or cell}
+    "gs://my-bucket/ngl-export",
+    client,                                  # or a segmentation source URL
+    skeleton_features=["radius", "compartment", "is_axon"],
+    annotations={"pre_syn": ["size"], "post_syn": ["size", "compartment"]},
+    segment_properties=props,                # optional: nglui SegmentProperties, or URL of existing ones
+    n_threads=8,
+)
+
+state = sb.ViewerState(client=client)
+state.add_layer(export.skeleton_layer(shader=shader))
+state.add_layer(export.annotation_layer("pre_syn", name="outputs", color="#ff6040"))
+state.add_layer(export.annotation_layer("post_syn", name="inputs", color="#40c0ff"))
+```
+
+Every exported point is related to its cell through the `cell_id`
+relationship. The annotation layers are linked to the skeleton layer and
+filtered by it, so selecting cells shows their synapses. Skeleton features
+become float32 vertex attributes that shaders can use by name. Annotation
+features become properties: strings, categoricals and booleans are stored as
+enums, and integers too large for 32 bits are rejected. Store IDs as
+relationships instead. Segment properties that already exist elsewhere can be
+given as a URL, such as `"precomputed://gs://my-bucket/props"`: they are linked
+from the skeleton layer as an extra source rather than copied. Cell IDs must be
+segment IDs. A cell that fails to load or lacks a requested layer or feature
+stops the export, or is skipped with a warning under `errors="skip"`. Problems
+in the data are caught at the cell where they occur, before its skeleton
+uploads. This needs nglui with skeleton and precomputed support:
+`pip install 'nglui[full,precomputed]'`.
+
+For finer control, call nglui directly. The output of `export_skeleton_arrays`
+matches the arguments of `nglui.skeletons.SkeletonManager.upload_skeleton`:
+
+```python
+from nglui import skeletons
+
+attributes = ["radius", "compartment", "strahler", "is_axon"]
+skm = skeletons.SkeletonManager(
+    client, "gs://my-bucket/ngl-skeletons", vertex_attributes=attributes, initialize_info=True
+)
+skm.upload_skeletons(
+    (root_id, ossify.export_skeleton_arrays(cell, attributes))
+    for root_id, cell in ossify.load_cells(paths, n_threads=8)
+)
+```
+
 ## Working with External Formats
 
 ### Exporting to External Libraries

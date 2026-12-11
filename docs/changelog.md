@@ -4,6 +4,18 @@
 
 ### New
 
+- **Bulk loading and skeleton arrays.** `load_cells` lazily loads a collection
+  of cells or `.osy` paths in a thread pool, and `export_skeleton_arrays` turns a
+  skeleton or graph layer into vertices, positional edges and per-vertex
+  feature arrays, with codebooks for categorical features. The output plugs
+  into `nglui.skeletons.SkeletonManager` for Neuroglancer export.
+  `export_annotation_table` flattens a point annotation into positions and
+  features, mapping morphology features such as compartment onto its points.
+- **Neuroglancer export.** `ossify.neuroglancer.export_neuroglancer` exports a
+  collection of cells in one pass, through nglui: skeletons with vertex
+  attributes, optional segment properties, and point annotations such as
+  synapses linked to their cells. The returned `NeuroglancerExport` builds the
+  matching viewer layers.
 - **Local skeletonization.** `ossify.skeletonize` builds a skeleton on a
   cell's graph layer without the skeleton service, with soma detection
   (`detect_soma`, `find_soma_point`) and radius (`add_skeleton_radius`).
