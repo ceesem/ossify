@@ -41,6 +41,9 @@ viz = [
     "trame>=3.10",
     "imageio>=2.34",
 ]
+neuroglancer = [
+    "nglui[full,precomputed]>=4.11.0",
+]
 
 [tool.hatch.build.targets.wheel]
 artifacts = [
@@ -72,7 +75,8 @@ dev = [
     "cloud-volume",
     "h5py>=3.14.0",
     "xgboost",
-    "scikit-learn"
+    "scikit-learn",
+    "nglui[full,precomputed]>=4.11.0",
 ]
 docs = [
     "mkdocs",

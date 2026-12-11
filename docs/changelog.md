@@ -15,7 +15,7 @@
   collection of cells in one pass, through nglui: skeletons with vertex
   attributes, optional segment properties, and point annotations such as
   synapses linked to their cells. The returned `NeuroglancerExport` builds the
-  matching viewer layers.
+  matching viewer layers. Install with `pip install 'ossify[neuroglancer]'`.
 - **Local skeletonization.** `ossify.skeletonize` builds a skeleton on a
   cell's graph layer without the skeleton service, with soma detection
   (`detect_soma`, `find_soma_point`) and radius (`add_skeleton_radius`).

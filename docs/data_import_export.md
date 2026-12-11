@@ -660,8 +660,7 @@ from the skeleton layer as an extra source rather than copied. Cell IDs must be
 segment IDs. A cell that fails to load or lacks a requested layer or feature
 stops the export, or is skipped with a warning under `errors="skip"`. Problems
 in the data are caught at the cell where they occur, before its skeleton
-uploads. This needs nglui with skeleton and precomputed support:
-`pip install 'nglui[full,precomputed]'`.
+uploads. This needs the `neuroglancer` extra: `pip install 'ossify[neuroglancer]'`.
 
 For finer control, call nglui directly. The output of `export_skeleton_arrays`
 matches the arguments of `nglui.skeletons.SkeletonManager.upload_skeleton`:

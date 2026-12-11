@@ -44,7 +44,7 @@ def _import_nglui() -> tuple[Any, Any]:
     except ImportError as e:
         raise ImportError(
             "Exporting to Neuroglancer needs nglui with skeleton and precomputed "
-            "support: pip install 'nglui[full,precomputed]'"
+            "support: pip install 'ossify[neuroglancer]'"
         ) from e
     return SkeletonManager, PointAnnotationWriter
 
