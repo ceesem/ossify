@@ -58,51 +58,30 @@ def uncached(l2_table):
 
 
 @pytest.mark.parametrize("restore_graph", [True, False])
-def test_missing_positions_are_filled(load, l2_table, uncached, restore_graph):
+def test_uncached_vertices_are_nan_with_warning(
+    load, l2_table, uncached, restore_graph
+):
     partial = l2_table.copy()
     partial.loc[uncached] = np.nan
     with pytest.warns(UserWarning, match="no position for 10 of"):
         cell = load(partial, restore_graph=restore_graph)
 
-    vertices = cell.graph.vertices
     is_uncached = np.isin(l2_table.index.to_numpy(), uncached)
     expected = l2_table[XYZ].to_numpy(dtype=float)
-    assert np.isfinite(vertices).all()
-    assert np.array_equal(vertices[~is_uncached], expected[~is_uncached])
-    offset = np.linalg.norm(vertices - expected, axis=1)[is_uncached]
-    assert (offset < 20_000).all()
-    cell.graph.kdtree  # Raises if any position is not finite.
+    assert np.isnan(cell.graph.vertices[is_uncached]).all()
+    assert np.array_equal(cell.graph.vertices[~is_uncached], expected[~is_uncached])
 
 
-def test_other_properties_stay_missing(load, l2_table, uncached):
-    partial = l2_table.copy()
-    partial.loc[uncached] = np.nan
-    with pytest.warns(UserWarning):
-        cell = load(partial, restore_properties=True)
-    assert np.isnan(cell.graph.get_feature("size_nm3")).sum() == len(uncached)
-
-
-def test_filling_can_be_turned_off(load, client, l2_table, uncached):
-    partial = l2_table.copy()
-    partial.loc[uncached] = np.nan
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        cell = load(partial, fill_missing_positions=False)
-    assert np.isnan(cell.graph.vertices).any(axis=1).sum() == len(uncached)
-    client.chunkedgraph.level2_chunk_graph.assert_not_called()
-
-
-def test_complete_cell_needs_no_graph(load, client, l2_table):
+def test_complete_cell_does_not_warn(load, l2_table):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         cell = load(l2_table)
     assert np.array_equal(cell.graph.vertices, l2_table[XYZ].to_numpy(dtype=float))
-    client.chunkedgraph.level2_chunk_graph.assert_not_called()
 
 
 def test_wholly_uncached_cell_still_loads(load, l2_table):
     # With nothing cached the table has no columns at all.
-    with pytest.warns(UserWarning, match="could not be placed"):
+    with pytest.warns(UserWarning, match="no position for"):
         cell = load(l2_table[[]])
     assert np.isnan(cell.graph.vertices).all()
     assert cell.skeleton.n_vertices > 0

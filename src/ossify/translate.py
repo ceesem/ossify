@@ -210,9 +210,12 @@ def load_cell_from_client(
     l2_df: Optional[pd.DataFrame] = None,
     skeleton: Optional[dict] = None,
     assume_valid: bool = False,
-    fill_missing_positions: bool = True,
 ) -> Cell:
     """Import an "L2" skeleton and spatial graph using the CAVE skeleton service.
+
+    Level-2 vertices that the L2 cache has not computed yet have NaN positions in the graph, with
+    a warning. Asking for them queues the computation, so load the cell again a little later for
+    complete data. The skeleton is not affected.
 
     Parameters
     ----------
@@ -262,12 +265,7 @@ def load_cell_from_client(
         When True, skip the timestamp/validity round trip and use ``timestamp`` directly (which
         must be provided). Set by :func:`load_cell_batch_from_client` after validating the whole
         batch once. With ``skeleton``, ``l2_df`` and the synapse frames all injected, this makes
-        assembly network-free, unless a missing position has to be filled in.
-    fill_missing_positions: bool
-        Whether to place level-2 graph vertices that the L2 cache has not computed yet at the
-        average of their neighbours, with a warning. This fetches the level-2 graph if
-        ``restore_graph`` is False. Default True. If False, their positions are NaN, which can
-        be used to detect an incomplete cell. The skeleton is not affected either way.
+        assembly fully network-free.
 
     Returns
     -------
@@ -339,6 +337,7 @@ def load_cell_from_client(
         else:
             l2_df = client.l2cache.get_l2data_table(l2ids, attributes=["rep_coord_nm"])
         l2_df = l2_df.reset_index()
+    l2_df = _flag_uncached_l2_vertices(root_id, l2_df)
 
     if restore_graph:
         # The chunkedgraph gives edges as l2_id pairs, which is what the graph
@@ -347,11 +346,6 @@ def load_cell_from_client(
         edges = client.chunkedgraph.level2_chunk_graph(root_id)
     else:
         edges = []
-
-    if fill_missing_positions:
-        l2_df = _place_uncached_l2_vertices(
-            root_id, client, l2_df, edges if restore_graph else None
-        )
 
     nrn = (
         Cell(
@@ -481,10 +475,7 @@ def _blank_origin_positions(positions: np.ndarray) -> np.ndarray:
 
 
 def _fill_missing_positions(
-    positions: np.ndarray,
-    edges: np.ndarray,
-    max_rounds: int = 20,
-    allow_unplaced: bool = False,
+    positions: np.ndarray, edges: np.ndarray, max_rounds: int = 20
 ) -> np.ndarray:
     """Give vertices with no position the average position of their neighbours.
 
@@ -500,20 +491,16 @@ def _fill_missing_positions(
         ``(E, 2)`` positional edges.
     max_rounds : int
         Rounds to try before giving up. Default 20.
-    allow_unplaced : bool
-        Whether to leave NaN where no neighbour has a position, rather than
-        raising. Default False.
 
     Returns
     -------
     np.ndarray
-        ``(N, 3)`` positions, with no missing values unless ``allow_unplaced``.
+        ``(N, 3)`` positions with no missing values.
 
     Raises
     ------
     ValueError
-        If some vertices still have no position after ``max_rounds`` and
-        ``allow_unplaced`` is False.
+        If some vertices still have no position after ``max_rounds``.
     """
     positions = np.array(positions, dtype=float)
     missing = np.isnan(positions).any(axis=1)
@@ -536,7 +523,7 @@ def _fill_missing_positions(
         if not missing.any():
             break
 
-    if missing.any() and not allow_unplaced:
+    if missing.any():
         raise ValueError(
             f"{int(missing.sum())} level-2 vertices have no position and no "
             "neighbour to take one from. The L2 cache may not be populated for "
@@ -545,63 +532,34 @@ def _fill_missing_positions(
     return positions
 
 
-def _place_uncached_l2_vertices(
-    root_id: int,
-    client: "CAVEclient",
-    l2_df: pd.DataFrame,
-    edges: Optional[np.ndarray] = None,
-) -> pd.DataFrame:
-    """Place level-2 vertices that the L2 cache has no position for.
+def _flag_uncached_l2_vertices(root_id: int, l2_df: pd.DataFrame) -> pd.DataFrame:
+    """Warn about level-2 vertices that the L2 cache has no position for.
 
     Parameters
     ----------
     root_id : int
         Root id the vertices belong to.
-    client : CAVEclient
-        Client used to fetch the level-2 graph, only if a position is missing
-        and ``edges`` is not given.
     l2_df : pd.DataFrame
         L2 table with an ``l2_id`` column.
-    edges : Optional[np.ndarray]
-        ``(E, 2)`` edges as pairs of level-2 ids, if already fetched.
 
     Returns
     -------
     pd.DataFrame
-        ``l2_df`` itself if nothing is missing, otherwise a copy with positions
-        averaged from neighbours. Other L2 properties stay missing.
+        ``l2_df``, with the position columns added as NaN if the cache had
+        nothing for any vertex and so returned no columns.
     """
-    positions = _blank_origin_positions(
-        l2_df.reindex(columns=_L2_SPATIAL_COLUMNS).to_numpy(dtype=float)
-    )
-    n_missing = int(np.isnan(positions).any(axis=1).sum())
-    if n_missing == 0:
-        return l2_df
-
-    if edges is None:
-        edges = client.chunkedgraph.level2_chunk_graph(root_id)
-    edge_ids = canonicalize_ids(np.asarray(edges, dtype=np.int64).ravel())
-    index = pd.Index(canonicalize_ids(l2_df["l2_id"].to_numpy()))
-    positional = index.get_indexer(edge_ids).reshape(-1, 2)
-    positional = positional[(positional >= 0).all(axis=1)]
-    positions = _fill_missing_positions(positions, positional, allow_unplaced=True)
-
-    n_unplaced = int(np.isnan(positions).any(axis=1).sum())
-    message = (
-        f"Root id {root_id}: the L2 cache has no position for {n_missing} of "
-        f"{len(l2_df)} level-2 vertices. {n_missing - n_unplaced} were placed at "
-        "the average of their neighbours; their other L2 properties are missing."
-    )
-    if n_unplaced:
-        message += f" {n_unplaced} could not be placed and have NaN positions."
-    message += (
-        " The cache computes missing entries on request, so loading the cell "
-        "again in a minute may give complete data."
-    )
-    warnings.warn(message, stacklevel=3)
-
-    l2_df = l2_df.copy()
-    l2_df[_L2_SPATIAL_COLUMNS] = positions
+    absent = [col for col in _L2_SPATIAL_COLUMNS if col not in l2_df.columns]
+    if absent:
+        l2_df = l2_df.assign(**dict.fromkeys(absent, np.nan))
+    n_missing = int(l2_df[_L2_SPATIAL_COLUMNS].isna().any(axis=1).sum())
+    if n_missing:
+        warnings.warn(
+            f"Root id {root_id}: the L2 cache has no position for {n_missing} of "
+            f"{len(l2_df)} level-2 vertices, so they are NaN in the graph. The "
+            "cache computes missing entries on request, so load the cell again "
+            "in a minute or so for complete data.",
+            stacklevel=3,
+        )
     return l2_df
 
 
@@ -1443,7 +1401,6 @@ def load_cell_batch_from_client(
     skip_invalid: bool = False,
     skeleton_download_method: Literal["gcs", "server"] = "gcs",
     row_limit: int = 500_000,
-    fill_missing_positions: bool = True,
 ) -> dict[int, Cell]:
     """Load many cells with the poolable fetches batched into a few queries.
 
@@ -1474,9 +1431,6 @@ def load_cell_batch_from_client(
     row_limit: int
         Passed to :func:`fetch_frames_batch`; guards against a silently-truncated pooled synapse
         query at/above the server row limit (default 500,000). Set to 0 to disable.
-    fill_missing_positions: bool
-        Same meaning as in :func:`load_cell_from_client`. Filling makes one extra request for
-        each cell with missing positions.
 
     Returns
     -------
@@ -1558,7 +1512,6 @@ def load_cell_batch_from_client(
             l2_df=frames[r]["l2_df"],
             skeleton=sk_by_root[r],
             assume_valid=True,
-            fill_missing_positions=fill_missing_positions,
         )
     return cells
 
