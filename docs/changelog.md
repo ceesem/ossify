@@ -4,9 +4,11 @@
 
 ### Changes
 
-- `load_cell_from_client` and `load_cell_batch_from_client` now warn when the
-  L2 cache has not computed some of a cell's level-2 vertices. Their positions
-  are NaN in the graph; load the cell again a little later for complete data.
+- `load_cell_from_client` and `load_cell_batch_from_client` now raise
+  `L2CacheIncompleteError` when the L2 cache has no position yet for some of a
+  cell's level-2 vertices. Try again a little later, or pass
+  `allow_missing=True` to load the cell with NaN positions and a warning. Only
+  positions are checked: `pca` is correctly absent for very small vertices.
 - Require `caveclient>=8.3.1`. Earlier versions fill in arbitrary numbers for
   missing L2 positions, which cannot be detected reliably. They could more than
   double a graph's length, or add false branches to a skeleton made by

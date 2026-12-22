@@ -208,6 +208,11 @@ for root_id, cell in cells.items():
     [Data Import and Export guide](../data_import_export.md#batch-loading-many-cells) for the full
     workflow.
 
+If the L2 cache has no position yet for some of a cell's level-2 vertices, both loaders raise
+`L2CacheIncompleteError`, whose `n_missing` maps each incomplete root id to a count. Asking queues
+the computation, so try again a little later, or pass `allow_missing=True` to load with NaN
+positions.
+
 ### fetch_frames_batch
 
 ::: ossify.fetch_frames_batch
