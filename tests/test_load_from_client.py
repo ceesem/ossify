@@ -6,6 +6,7 @@ import warnings
 from unittest.mock import MagicMock
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import ossify
@@ -118,17 +119,39 @@ def test_wholly_uncached_cell(load, l2_table):
     assert cell.skeleton.n_vertices > 0
 
 
-def test_batch_error_lists_every_incomplete_root(client, skel_dict, l2_table, uncached):
-    partial = l2_table.copy()
-    partial.loc[uncached] = np.nan
-    client.chunkedgraph.is_latest_roots.return_value = [True, True]
-    client.l2cache.get_l2data_table.side_effect = lambda ids, attributes=None: partial
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            translate,
-            "_get_bulk_skeletons",
-            lambda *a, **k: {1: skel_dict, 2: skel_dict},
+class TestBatchWithIncompleteCells:
+    """Two copies of the test cell under different ids, where 2 is incomplete."""
+
+    @pytest.fixture
+    def load_two(self, client, skel_dict, l2_table, uncached, monkeypatch):
+        offset = 1_000_000_000_000
+        other = l2_table.set_axis(l2_table.index + offset)
+        other.loc[uncached + offset] = np.nan
+        both = pd.concat([l2_table, other])
+        second = skel_dict | {"lvl2_ids": [i + offset for i in skel_dict["lvl2_ids"]]}
+        skeletons = {1: skel_dict, 2: second}
+        monkeypatch.setattr(translate, "_get_bulk_skeletons", lambda *a, **k: skeletons)
+        client.chunkedgraph.is_latest_roots.return_value = [True, True]
+        client.l2cache.get_l2data_table.side_effect = lambda ids, attributes=None: (
+            both.loc[ids]
         )
+        return lambda **kwargs: load_cell_batch_from_client(
+            [1, 2], client, timestamp=TIMESTAMP, **kwargs
+        )
+
+    def test_default_raises_with_only_the_incomplete_roots(self, load_two, uncached):
         with pytest.raises(L2CacheIncompleteError) as err:
-            load_cell_batch_from_client([1, 2], client, timestamp=TIMESTAMP)
-    assert err.value.n_missing == {1: len(uncached), 2: len(uncached)}
+            load_two()
+        assert err.value.n_missing == {2: len(uncached)}
+
+    def test_skip_invalid_returns_the_rest(self, load_two):
+        with pytest.warns(UserWarning, match=r"Left out 1 root id.*\[2\]"):
+            cells = load_two(skip_invalid=True)
+        assert list(cells) == [1]
+        assert np.isfinite(cells[1].graph.vertices).all()
+
+    def test_allow_missing_takes_priority_over_skip_invalid(self, load_two, uncached):
+        with pytest.warns(UserWarning, match="Root id 2: .* no position"):
+            cells = load_two(skip_invalid=True, allow_missing=True)
+        assert list(cells) == [1, 2]
+        assert np.isnan(cells[2].graph.vertices).any(axis=1).sum() == len(uncached)

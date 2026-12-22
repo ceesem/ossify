@@ -1452,8 +1452,9 @@ def load_cell_batch_from_client(
         (``client.materialize.get_timestamp()``) is used — pin ``client.version`` for a
         reproducible batch.
     skip_invalid: bool
-        If True, roots that are not valid at ``timestamp`` — or whose skeleton is not available
-        — are dropped from the result instead of raising.
+        If True, roots that are not valid at ``timestamp``, whose skeleton is not available, or
+        that are missing L2 positions (unless ``allow_missing`` is True) are dropped from the
+        result instead of raising. The last case also gives a warning that lists them.
     skeleton_download_method: "gcs" or "server"
         How ``fetch_skeletons`` retrieves cached skeletons. ``"gcs"`` (default) downloads H5 files
         directly from the storage bucket via a downscoped token, bypassing the service for data
@@ -1463,9 +1464,8 @@ def load_cell_batch_from_client(
         Passed to :func:`fetch_frames_batch`; guards against a silently-truncated pooled synapse
         query at/above the server row limit (default 500,000). Set to 0 to disable.
     allow_missing: bool
-        Same meaning as in :func:`load_cell_from_client`. If False (default), one incomplete cell
-        fails the whole batch, and the error lists every incomplete root id in it. This is
-        separate from ``skip_invalid``.
+        Same meaning as in :func:`load_cell_from_client`. If False (default), incomplete cells
+        raise an error that lists all of them, or are left out if ``skip_invalid`` is True.
 
     Returns
     -------
@@ -1476,7 +1476,8 @@ def load_cell_batch_from_client(
     Raises
     ------
     L2CacheIncompleteError
-        If positions are missing for any cell and ``allow_missing`` is False.
+        If positions are missing for any cell and both ``allow_missing`` and ``skip_invalid`` are
+        False.
     """
     root_ids = [int(r) for r in root_ids]
     if reference_suffixes is None:
@@ -1534,8 +1535,17 @@ def load_cell_batch_from_client(
     if not allow_missing:
         counts = {r: _count_missing_positions(frames[r]["l2_df"]) for r in valid_ids}
         incomplete = {r: n for r, n in counts.items() if n}
-        if incomplete:
+        if incomplete and not skip_invalid:
             raise L2CacheIncompleteError(incomplete)
+        if incomplete:
+            warnings.warn(
+                f"Left out {len(incomplete)} root id(s) because the L2 cache has no "
+                "position yet for some of their level-2 vertices: "
+                f"{list(incomplete)}. It computes them on request, so try these "
+                "again in a minute or so.",
+                stacklevel=2,
+            )
+            valid_ids = [r for r in valid_ids if r not in incomplete]
 
     # 4. Network-free per-cell assembly (skeleton injected, validity assumed).
     cells: dict[int, Cell] = {}

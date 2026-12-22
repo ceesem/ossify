@@ -9,6 +9,8 @@
   cell's level-2 vertices. Try again a little later, or pass
   `allow_missing=True` to load the cell with NaN positions and a warning. Only
   positions are checked: `pca` is correctly absent for very small vertices.
+  In a batch, `skip_invalid=True` leaves incomplete cells out, with a warning,
+  and returns the rest.
 - Require `caveclient>=8.3.1`. Earlier versions fill in arbitrary numbers for
   missing L2 positions, which cannot be detected reliably. They could more than
   double a graph's length, or add false branches to a skeleton made by
