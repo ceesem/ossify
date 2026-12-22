@@ -22,6 +22,7 @@ from .skeletonization import add_skeleton_radius, find_soma_point, skeletonize
 from .utils import get_l2id_column, get_supervoxel_column, suppress_output
 
 __all__ = [
+    "L2CacheIncompleteError",
     "load_cell_from_client",
     "load_cell_from_l2graph",
     "load_cell_batch_from_client",
@@ -210,6 +211,7 @@ def load_cell_from_client(
     l2_df: Optional[pd.DataFrame] = None,
     skeleton: Optional[dict] = None,
     assume_valid: bool = False,
+    allow_missing: bool = False,
 ) -> Cell:
     """Import an "L2" skeleton and spatial graph using the CAVE skeleton service.
 
@@ -262,11 +264,22 @@ def load_cell_from_client(
         must be provided). Set by :func:`load_cell_batch_from_client` after validating the whole
         batch once. With ``skeleton``, ``l2_df`` and the synapse frames all injected, this makes
         assembly fully network-free.
+    allow_missing: bool
+        Whether to load a cell when the L2 cache has no position yet for some of its level-2
+        vertices. If False (default), raise instead; asking queues the computation, so trying
+        again a little later usually works. If True, their positions are NaN in the graph, with
+        a warning, and the skeleton is not affected. Only positions are checked, since other
+        properties such as ``pca`` can be missing from a complete cell.
 
     Returns
     -------
     Cell
         The imported cell object.
+
+    Raises
+    ------
+    L2CacheIncompleteError
+        If positions are missing and ``allow_missing`` is False.
     """
     if skeleton is None:
         sk = client.skeleton.get_skeleton(
@@ -333,6 +346,16 @@ def load_cell_from_client(
         else:
             l2_df = client.l2cache.get_l2data_table(l2ids, attributes=["rep_coord_nm"])
         l2_df = l2_df.reset_index()
+    n_missing = _count_missing_positions(l2_df)
+    if n_missing:
+        if not allow_missing:
+            raise L2CacheIncompleteError({int(root_id): n_missing})
+        warnings.warn(
+            f"Root id {root_id}: the L2 cache has no position for {n_missing} of "
+            f"{len(l2_df)} level-2 vertices, so they are NaN in the graph.",
+            stacklevel=2,
+        )
+        l2_df = _with_position_columns(l2_df)
 
     if restore_graph:
         # The chunkedgraph gives edges as l2_id pairs, which is what the graph
@@ -525,6 +548,49 @@ def _fill_missing_positions(
             "this cell yet."
         )
     return positions
+
+
+class L2CacheIncompleteError(RuntimeError):
+    """The L2 cache has no position yet for some of a cell's level-2 vertices.
+
+    The cache computes missing entries on request, so loading the cell again a
+    little later usually works.
+
+    Attributes
+    ----------
+    n_missing : dict[int, int]
+        Number of level-2 vertices without a position, by root id.
+    """
+
+    def __init__(self, n_missing: dict[int, int]):
+        self.n_missing = n_missing
+        shown = ", ".join(f"{r} ({n})" for r, n in list(n_missing.items())[:5])
+        super().__init__(
+            "The L2 cache has no position yet for some level-2 vertices of "
+            f"{len(n_missing)} root id(s): {shown}"
+            + (", ..." if len(n_missing) > 5 else "")
+            + ". It computes them on request, so try again in a minute or so, or "
+            "pass allow_missing=True to load with NaN positions."
+        )
+
+    def __reduce__(self):
+        return type(self), (self.n_missing,)
+
+
+def _with_position_columns(l2_df: pd.DataFrame) -> pd.DataFrame:
+    """Add NaN position columns if the cache had nothing for any vertex."""
+    absent = [col for col in _L2_SPATIAL_COLUMNS if col not in l2_df.columns]
+    return l2_df.assign(**dict.fromkeys(absent, np.nan)) if absent else l2_df
+
+
+def _count_missing_positions(l2_df: pd.DataFrame) -> int:
+    """Count level-2 vertices with no position.
+
+    Only positions count. Other properties can be missing from a complete
+    cell: ``pca`` is not computed for very small vertices.
+    """
+    positions = _with_position_columns(l2_df)[_L2_SPATIAL_COLUMNS]
+    return int(positions.isna().any(axis=1).sum())
 
 
 def _lookup_soma_point(
@@ -1365,6 +1431,7 @@ def load_cell_batch_from_client(
     skip_invalid: bool = False,
     skeleton_download_method: Literal["gcs", "server"] = "gcs",
     row_limit: int = 500_000,
+    allow_missing: bool = False,
 ) -> dict[int, Cell]:
     """Load many cells with the poolable fetches batched into a few queries.
 
@@ -1385,8 +1452,9 @@ def load_cell_batch_from_client(
         (``client.materialize.get_timestamp()``) is used — pin ``client.version`` for a
         reproducible batch.
     skip_invalid: bool
-        If True, roots that are not valid at ``timestamp`` — or whose skeleton is not available
-        — are dropped from the result instead of raising.
+        If True, roots that are not valid at ``timestamp``, whose skeleton is not available, or
+        that are missing L2 positions (unless ``allow_missing`` is True) are dropped from the
+        result instead of raising. The last case also gives a warning that lists them.
     skeleton_download_method: "gcs" or "server"
         How ``fetch_skeletons`` retrieves cached skeletons. ``"gcs"`` (default) downloads H5 files
         directly from the storage bucket via a downscoped token, bypassing the service for data
@@ -1395,12 +1463,21 @@ def load_cell_batch_from_client(
     row_limit: int
         Passed to :func:`fetch_frames_batch`; guards against a silently-truncated pooled synapse
         query at/above the server row limit (default 500,000). Set to 0 to disable.
+    allow_missing: bool
+        Same meaning as in :func:`load_cell_from_client`. If False (default), incomplete cells
+        raise an error that lists all of them, or are left out if ``skip_invalid`` is True.
 
     Returns
     -------
     dict[int, Cell]
         Mapping of root id to the assembled :class:`~ossify.base.Cell`. Invalid roots are absent
         when ``skip_invalid=True``.
+
+    Raises
+    ------
+    L2CacheIncompleteError
+        If positions are missing for any cell and both ``allow_missing`` and ``skip_invalid`` are
+        False.
     """
     root_ids = [int(r) for r in root_ids]
     if reference_suffixes is None:
@@ -1455,6 +1532,21 @@ def load_cell_batch_from_client(
         row_limit=row_limit,
     )
 
+    if not allow_missing:
+        counts = {r: _count_missing_positions(frames[r]["l2_df"]) for r in valid_ids}
+        incomplete = {r: n for r, n in counts.items() if n}
+        if incomplete and not skip_invalid:
+            raise L2CacheIncompleteError(incomplete)
+        if incomplete:
+            warnings.warn(
+                f"Left out {len(incomplete)} root id(s) because the L2 cache has no "
+                "position yet for some of their level-2 vertices: "
+                f"{list(incomplete)}. It computes them on request, so try these "
+                "again in a minute or so.",
+                stacklevel=2,
+            )
+            valid_ids = [r for r in valid_ids if r not in incomplete]
+
     # 4. Network-free per-cell assembly (skeleton injected, validity assumed).
     cells: dict[int, Cell] = {}
     for r in valid_ids:
@@ -1476,6 +1568,7 @@ def load_cell_batch_from_client(
             l2_df=frames[r]["l2_df"],
             skeleton=sk_by_root[r],
             assume_valid=True,
+            allow_missing=allow_missing,
         )
     return cells
 

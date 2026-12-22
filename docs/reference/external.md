@@ -208,6 +208,18 @@ for root_id, cell in cells.items():
     [Data Import and Export guide](../data_import_export.md#batch-loading-many-cells) for the full
     workflow.
 
+If the L2 cache has no position yet for some of a cell's level-2 vertices, both loaders raise
+`L2CacheIncompleteError`, whose `n_missing` maps each incomplete root id to a count. Asking queues
+the computation, so try again a little later, or pass `allow_missing=True` to load with NaN
+positions.
+
+In a batch, `skip_invalid=True` leaves incomplete cells out with a warning and returns the rest:
+
+```python
+cells = ossify.load_cell_batch_from_client(root_ids, client, skip_invalid=True)
+retry = [r for r in root_ids if r not in cells]  # not ready yet, or not valid
+```
+
 ### fetch_frames_batch
 
 ::: ossify.fetch_frames_batch
